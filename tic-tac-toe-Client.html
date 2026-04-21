@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Socket Tic-Tac-Toe</title>
+
+  <!--
+  ================================================================
+   NETWORKED TIC-TAC-TOE  —  Browser Client
+   File: tictactoe-client.html
+
+   SOCKET PROGRAMMING CONCEPTS DEMONSTRATED (CLIENT SIDE):
+   ────────────────────────────────────────────────────────
+   1. CLIENT SOCKET / CONNECT:
+      The browser creates a WebSocket object and initiates a TCP
+      connection to the server.  This mirrors the POSIX sequence:
+        socket() → connect()
+      The browser handles the TCP three-way handshake + WebSocket
+      upgrade handshake automatically.
+
+   2. SEND DATA:
+      ws.send(data) writes bytes into the TCP stream.
+      The server receives those bytes as a 'message' event.
+
+   3. RECEIVE DATA:
+      ws.onmessage fires when the server sends data back.
+      We parse the JSON payload and update the UI accordingly.
+
+   4. CLOSE:
+      ws.close() sends a TCP FIN — gracefully terminates the
+      connection.  The server's 'close' event then fires.
+
+   5. EVENT-DRIVEN PROGRAMMING:
+      Everything is callback-based.  We never "wait" for the
+      network; we register handlers and react when events fire.
+  ================================================================
+  -->
+
+  <style>
+    /* ── Google Font ─────────────────────────────────────────── */
+    @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&display=swap');
+
+    /* ── CSS Custom Properties (Design Tokens) ───────────────── */
+    :root {
+      --bg:        #0a0a0f;
+      --surface:   #12121a;
+      --border:    #2a2a3a;
+      --accent-x:  #ff3c5f;   /* Red for X */
+      --accent-o:  #00d4ff;   /* Cyan for O */
+      --accent:    #7c5cfc;   /* Purple for neutral accents */
+      --text:      #e0e0f0;
+      --muted:     #555570;
+      --glow-x:    0 0 20px #ff3c5f88;
+      --glow-o:    0 0 20px #00d4ff88;
+      --radius:    12px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Share Tech Mono', monospace;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      /* Subtle grid background for a "tech" feel */
+      background-image:
+        linear-gradient(rgba(124,92,252,.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(124,92,252,.04) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+
+    h1 {
+      font-family: 'Orbitron', sans-serif;
+      font-weight: 900;
+      font-size: clamp(1.4rem, 4vw, 2.2rem);
+      letter-spacing: .2em;
+      text-transform: uppercase;
+      background: linear-gradient(135deg, var(--accent-x), var(--accent), var(--accent-o));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      margin-bottom: 6px;
+    }
+
+    .subtitle {
+      font-size: .75rem;
+      color: var(--muted);
+      letter-spacing: .15em;
+      margin-bottom: 28px;
+    }
+
+    /* ── Connect Panel ────────────────────────────────────────── */
+    #connect-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 28px 32px;
+      width: min(420px, 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    #connect-panel label {
+      font-size: .8rem;
+      color: var(--muted);
+      letter-spacing: .1em;
+    }
+
+    #connect-panel input {
+      width: 100%;
+      padding: 10px 14px;
+      background: #0d0d16;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: 'Share Tech Mono', monospace;
+      font-size: .95rem;
+      outline: none;
+      transition: border-color .2s;
+    }
+
+    #connect-panel input:focus { border-color: var(--accent); }
+
+    .btn {
+      padding: 11px 22px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: 'Orbitron', sans-serif;
+      font-size: .8rem;
+      font-weight: 700;
+      letter-spacing: .12em;
+      transition: opacity .15s, transform .1s;
+    }
+    .btn:active { transform: scale(.97); }
+    .btn:disabled { opacity: .35; cursor: not-allowed; }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), #5a3fd4);
+      color: #fff;
+    }
+    .btn-secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .btn-secondary:hover { border-color: var(--accent); color: var(--text); }
+
+    /* ── Game Area ────────────────────────────────────────────── */
+    #game-area { display: none; width: min(420px, 100%); flex-direction: column; align-items: center; gap: 18px; }
+
+    /* Symbol badge */
+    #symbol-badge {
+      font-family: 'Orbitron', sans-serif;
+      font-size: .8rem;
+      letter-spacing: .15em;
+      padding: 6px 18px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    #symbol-badge.x { border-color: var(--accent-x); color: var(--accent-x); box-shadow: var(--glow-x); }
+    #symbol-badge.o { border-color: var(--accent-o); color: var(--accent-o); box-shadow: var(--glow-o); }
+
+    /* Status bar */
+    #status {
+      font-size: .85rem;
+      color: var(--muted);
+      letter-spacing: .08em;
+      text-align: center;
+      min-height: 1.4em;
+      transition: color .3s;
+    }
+    #status.your-turn  { color: var(--accent); }
+    #status.game-over  { color: #ffd700; font-weight: bold; }
+
+    /* ── Board ────────────────────────────────────────────────── */
+    #board {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      width: 100%;
+    }
+
+    .cell {
+      aspect-ratio: 1;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Orbitron', sans-serif;
+      font-size: clamp(1.8rem, 7vw, 2.8rem);
+      font-weight: 900;
+      cursor: pointer;
+      transition: background .15s, border-color .15s, transform .1s, box-shadow .2s;
+      user-select: none;
+    }
+
+    .cell:hover:not(.taken):not(.locked) {
+      background: #1a1a2e;
+      border-color: var(--accent);
+    }
+
+    .cell:active:not(.taken):not(.locked) { transform: scale(.93); }
+
+    .cell.x {
+      color: var(--accent-x);
+      border-color: var(--accent-x);
+      box-shadow: var(--glow-x);
+      cursor: default;
+    }
+
+    .cell.o {
+      color: var(--accent-o);
+      border-color: var(--accent-o);
+      box-shadow: var(--glow-o);
+      cursor: default;
+    }
+
+    .cell.taken  { cursor: default; }
+    .cell.locked { cursor: not-allowed; opacity: .6; }
+
+    /* Winning cells pulse */
+    .cell.winner-cell {
+      animation: pulse 0.8s ease-in-out infinite alternate;
+    }
+    @keyframes pulse {
+      from { transform: scale(1);    opacity: 1; }
+      to   { transform: scale(1.06); opacity: .85; }
+    }
+
+    /* ── Controls ─────────────────────────────────────────────── */
+    .controls { display: flex; gap: 10px; width: 100%; }
+    .controls .btn { flex: 1; }
+
+    /* ── Log Panel ────────────────────────────────────────────── */
+    #log-wrap {
+      width: min(420px, 100%);
+      margin-top: 8px;
+    }
+
+    #log-toggle {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-family: 'Share Tech Mono', monospace;
+      font-size: .75rem;
+      cursor: pointer;
+      letter-spacing: .1em;
+      padding: 0;
+    }
+    #log-toggle:hover { color: var(--text); }
+
+    #log {
+      margin-top: 8px;
+      background: #06060c;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: .72rem;
+      color: var(--muted);
+      max-height: 140px;
+      overflow-y: auto;
+      display: none;
+      line-height: 1.6;
+    }
+
+    #log .log-send    { color: #7c5cfc; }
+    #log .log-receive { color: #00d4ff; }
+    #log .log-system  { color: #ffd700; }
+    #log .log-error   { color: var(--accent-x); }
+  </style>
+</head>
+<body>
+
+  <h1>⚡ Tic-Tac-Toe</h1>
+  <p class="subtitle">SOCKET PROGRAMMING DEMO</p>
+
+  <!-- ── Connection Panel ─────────────────────────────────────── -->
+  <!--
+    Before any game can happen, the CLIENT must open a WebSocket
+    connection to the SERVER.  The user enters the server's IP
+    address and port here.
+  -->
+  <div id="connect-panel">
+    <label for="server-ip">SERVER IP ADDRESS</label>
+    <input id="server-ip" type="text" placeholder="192.168.1.x  or  localhost" value="localhost" />
+    <label for="server-port">SERVER PORT</label>
+    <input id="server-port" type="text" placeholder="8080" value="8080" />
+    <button class="btn btn-primary" onclick="connectToServer()">CONNECT</button>
+    <p id="connect-status" style="font-size:.75rem;color:var(--muted);text-align:center;"></p>
+  </div>
+
+  <!-- ── Game Area (hidden until connected) ───────────────────── -->
+  <div id="game-area">
+    <div id="symbol-badge">YOU ARE —</div>
+    <div id="status">Connecting…</div>
+
+    <!-- 3×3 grid — each cell is clickable -->
+    <div id="board">
+      <!-- 9 cells generated by JS below -->
+    </div>
+
+    <div class="controls">
+      <button class="btn btn-secondary" id="btn-rematch" onclick="requestRematch()" disabled>REMATCH</button>
+      <button class="btn btn-secondary" onclick="disconnectFromServer()">DISCONNECT</button>
+    </div>
+  </div>
+
+  <!-- ── Socket Message Log ───────────────────────────────────── -->
+  <!--
+    This log shows every raw message sent/received over the socket.
+    It makes the socket communication VISIBLE — great for learning!
+  -->
+  <div id="log-wrap">
+    <button id="log-toggle" onclick="toggleLog()">▶ SHOW SOCKET LOG</button>
+    <div id="log"></div>
+  </div>
+
+
+<script>
+  // ================================================================
+  //  CLIENT-SIDE SOCKET PROGRAMMING
+  //  Everything below demonstrates how a browser communicates
+  //  with the server using WebSocket (a standard browser API
+  //  built on top of TCP sockets).
+  // ================================================================
+
+  // ── State ──────────────────────────────────────────────────────
+  let ws         = null;   // Our WebSocket object (the CLIENT socket)
+  let mySymbol   = null;   // 'X' or 'O' — assigned by server
+  let board      = Array(9).fill(null);
+  let currentTurn = "X";
+  let gameOver   = false;
+  let logVisible = false;
+
+  // ── Build the Board UI ─────────────────────────────────────────
+  /** Creates 9 clickable <div> cells inside #board */
+  function buildBoard() {
+    const boardEl = document.getElementById("board");
+    boardEl.innerHTML = "";
+    for (let i = 0; i < 9; i++) {
+      const cell = document.createElement("div");
+      cell.className = "cell";
+      cell.dataset.index = i;
+      // Each cell calls sendMove() when clicked
+      cell.addEventListener("click", () => sendMove(i));
+      boardEl.appendChild(cell);
+    }
+  }
+  buildBoard();
+
+  // ── Render Board State ─────────────────────────────────────────
+  /**
+   * Reads the `board` array and updates cell classes/text.
+   * 'locked' = not your turn or cell taken; prevents moves.
+   */
+  function renderBoard(winnerCells = []) {
+    const cells = document.querySelectorAll(".cell");
+    cells.forEach((cell, i) => {
+      const val = board[i];
+      cell.textContent = val || "";
+      cell.className   = "cell";
+
+      if (val === "X") cell.classList.add("x", "taken");
+      if (val === "O") cell.classList.add("o", "taken");
+
+      // Lock cells when it's not your turn, game is over, or cell is taken
+      const myTurn = !gameOver && currentTurn === mySymbol && !val;
+      if (!myTurn) cell.classList.add("locked");
+
+      if (winnerCells.includes(i)) cell.classList.add("winner-cell");
+    });
+  }
+
+  // ── Set Status Text ────────────────────────────────────────────
+  function setStatus(text, cls = "") {
+    const el = document.getElementById("status");
+    el.textContent = text;
+    el.className   = cls;
+  }
+
+  // ================================================================
+  //  CONNECT TO THE SERVER
+  //  This is where the CLIENT SOCKET is created.
+  // ================================================================
+  function connectToServer() {
+    const ip   = document.getElementById("server-ip").value.trim();
+    const port = document.getElementById("server-port").value.trim();
+    const url  = `ws://${ip}:${port}`;
+
+    document.getElementById("connect-status").textContent = `Connecting to ${url}…`;
+
+    // ── new WebSocket(url) ────────────────────────────────────
+    /**
+     * SOCKET CONCEPT — CONNECT:
+     * This line opens a TCP connection to the server and upgrades
+     * it to WebSocket.  Internally the browser:
+     *   1. Resolves the hostname to an IP (DNS lookup)
+     *   2. TCP three-way handshake (SYN → SYN-ACK → ACK)
+     *   3. HTTP Upgrade request (the WebSocket handshake)
+     * After this, `ws` is our bidirectional socket.
+     */
+    ws = new WebSocket(url);
+
+    // ── ws.onopen ────────────────────────────────────────────
+    /**
+     * Fires when the connection is ESTABLISHED (handshake done).
+     * At this point we can start sending messages.
+     */
+    ws.onopen = () => {
+      logMsg("system", `✓ Connected to ${url}`);
+      document.getElementById("connect-panel").style.display = "none";
+      document.getElementById("game-area").style.display    = "flex";
+      setStatus("Waiting for server…");
+    };
+
+    // ── ws.onmessage ──────────────────────────────────────────
+    /**
+     * SOCKET CONCEPT — RECEIVE DATA:
+     * Fires every time the server sends a message (a "frame") to us.
+     * event.data contains the raw string the server passed to ws.send().
+     * We parse it as JSON and dispatch based on message type.
+     */
+    ws.onmessage = (event) => {
+      logMsg("receive", event.data); // Show raw bytes in log
+      let msg;
+      try { msg = JSON.parse(event.data); } catch { return; }
+      handleServerMessage(msg);
+    };
+
+    // ── ws.onclose ────────────────────────────────────────────
+    /**
+     * SOCKET CONCEPT — CLOSE / FIN:
+     * Fires when the TCP connection is closed (either side sent FIN).
+     * event.code and event.reason describe why it was closed.
+     */
+    ws.onclose = (event) => {
+      logMsg("system", `✗ Disconnected (code ${event.code})`);
+      setStatus("Disconnected from server.", "game-over");
+      ws = null;
+    };
+
+    // ── ws.onerror ────────────────────────────────────────────
+    /**
+     * SOCKET CONCEPT — ERROR:
+     * Fires on network errors (server unreachable, connection
+     * refused, etc.).  After this, onclose will also fire.
+     */
+    ws.onerror = (err) => {
+      logMsg("error", `Socket error — check server IP/port and firewall`);
+      document.getElementById("connect-status").textContent =
+        "⚠ Connection failed. Is the server running?";
+    };
+  }
+
+  // ================================================================
+  //  HANDLE MESSAGES FROM THE SERVER
+  //  Each message has a `type` field that tells us what happened.
+  // ================================================================
+  function handleServerMessage(msg) {
+    switch (msg.type) {
+
+      // Server assigns us our symbol and sends initial board
+      case "assign":
+        mySymbol = msg.symbol;
+        board    = msg.board;
+        currentTurn = msg.turn;
+        const badge = document.getElementById("symbol-badge");
+        badge.textContent = `YOU ARE — ${mySymbol}`;
+        badge.className   = `symbol-badge ${mySymbol.toLowerCase()}`;
+        setStatus("Waiting for opponent…");
+        renderBoard();
+        break;
+
+      // Both players connected — game can begin
+      case "start":
+        setStatus(msg.message);
+        updateTurnStatus();
+        break;
+
+      // Waiting for the second player
+      case "waiting":
+        setStatus(msg.message);
+        break;
+
+      // A move was made — update board and turn
+      case "update":
+        board       = msg.board;
+        currentTurn = msg.turn;
+        renderBoard();
+        updateTurnStatus();
+        break;
+
+      // Game is over (winner or draw)
+      case "gameOver":
+        board    = msg.board;
+        gameOver = true;
+        // Find which cells form the winning line to highlight them
+        const winCells = msg.winner ? getWinnerCells(msg.board, msg.winner) : [];
+        renderBoard(winCells);
+        if (msg.draw) {
+          setStatus("It's a draw! 🤝", "game-over");
+        } else {
+          const didWin = msg.winner === mySymbol;
+          setStatus(didWin ? "🏆 You win!" : "💀 You lose.", "game-over");
+        }
+        document.getElementById("btn-rematch").disabled = false;
+        break;
+
+      // Rematch — reset everything
+      case "rematch":
+        board       = msg.board;
+        currentTurn = msg.turn;
+        gameOver    = false;
+        renderBoard();
+        updateTurnStatus();
+        document.getElementById("btn-rematch").disabled = true;
+        setStatus(msg.message);
+        break;
+
+      // Opponent disconnected
+      case "opponentLeft":
+        gameOver = true;
+        setStatus(msg.message, "game-over");
+        renderBoard();
+        break;
+
+      // Room full or other error
+      case "error":
+        setStatus(`Error: ${msg.message}`, "game-over");
+        break;
+    }
+  }
+
+  // ── Update "your turn / opponent's turn" text ──────────────────
+  function updateTurnStatus() {
+    if (gameOver) return;
+    if (currentTurn === mySymbol) {
+      setStatus(`Your turn (${mySymbol})`, "your-turn");
+    } else {
+      setStatus(`Opponent's turn (${currentTurn})…`);
+    }
+    renderBoard();
+  }
+
+  // ================================================================
+  //  SEND A MOVE TO THE SERVER
+  //  This demonstrates ws.send() — writing data to the socket.
+  // ================================================================
+  function sendMove(index) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (gameOver)                   return;
+    if (currentTurn !== mySymbol)   return; // Not our turn
+    if (board[index] !== null)      return; // Cell already taken
+
+    /**
+     * SOCKET CONCEPT — SEND DATA:
+     * ws.send() serialises our message to a string and writes
+     * it into the TCP stream as a WebSocket frame.
+     * The server will receive it as a 'message' event.
+     */
+    const msg = { type: "move", index };
+    ws.send(JSON.stringify(msg));
+    logMsg("send", JSON.stringify(msg));
+  }
+
+  // ── Request Rematch ────────────────────────────────────────────
+  function requestRematch() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const msg = { type: "rematch" };
+    ws.send(JSON.stringify(msg));
+    logMsg("send", JSON.stringify(msg));
+    document.getElementById("btn-rematch").disabled = true;
+  }
+
+  // ── Disconnect ─────────────────────────────────────────────────
+  /**
+   * SOCKET CONCEPT — CLOSE:
+   * ws.close() initiates a WebSocket closing handshake, which
+   * results in a TCP FIN being sent.  The server's 'close' event
+   * fires after this.
+   */
+  function disconnectFromServer() {
+    if (ws) ws.close();
+    document.getElementById("game-area").style.display    = "none";
+    document.getElementById("connect-panel").style.display = "flex";
+    document.getElementById("connect-status").textContent = "";
+    mySymbol = null;
+    board    = Array(9).fill(null);
+    gameOver = false;
+    buildBoard();
+  }
+
+  // ── Find Winning Cells ─────────────────────────────────────────
+  function getWinnerCells(b, winner) {
+    const lines = [
+      [0,1,2],[3,4,5],[6,7,8],
+      [0,3,6],[1,4,7],[2,5,8],
+      [0,4,8],[2,4,6],
+    ];
+    for (const [a, c1, c2] of lines) {
+      if (b[a] === winner && b[c1] === winner && b[c2] === winner) {
+        return [a, c1, c2];
+      }
+    }
+    return [];
+  }
+
+  // ── Socket Message Log ─────────────────────────────────────────
+  /**
+   * Appends a line to the on-screen socket log.
+   * Makes the raw message traffic visible for learning purposes.
+   */
+  function logMsg(type, text) {
+    const log = document.getElementById("log");
+    const line = document.createElement("div");
+    const ts   = new Date().toLocaleTimeString();
+    const prefix = { send: "→ SEND", receive: "← RECV", system: "● SYS", error: "✖ ERR" }[type];
+    line.className = `log-${type}`;
+    line.textContent = `[${ts}] ${prefix}  ${text}`;
+    log.appendChild(line);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function toggleLog() {
+    logVisible = !logVisible;
+    document.getElementById("log").style.display = logVisible ? "block" : "none";
+    document.getElementById("log-toggle").textContent =
+      (logVisible ? "▼" : "▶") + " SOCKET LOG";
+  }
+</script>
+</body>
+</html>
